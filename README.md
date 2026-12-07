@@ -40,6 +40,8 @@ giga/
 │   └── eval/
 │       ├── realtime_fpph_test_dscnn.py  # false wakes per hour, device-loop simulation
 │       ├── realvoice_test.py            # recall on held-out real voices
+│       ├── synthetic_test.py            # recall / false accepts on synthetic (TTS) val set
+│       ├── live_test.py                 # live microphone test with the device logic
 │       ├── sweep_checkpoints.py         # epoch selection at equal false-wake level
 │       └── final_policy_table.py        # rule + threshold selection
 └── data/
@@ -92,7 +94,7 @@ Integration into the device needs two changes: replace
 ```
 python -m venv venv
 venv\Scripts\activate
-pip install torch torchaudio pandas numpy soundfile matplotlib scipy yt-dlp datasets
+pip install torch torchaudio pandas numpy soundfile matplotlib scipy yt-dlp datasets pyaudio
 ```
 
 ## Reproducing
