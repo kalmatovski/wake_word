@@ -1,127 +1,109 @@
 # Akylai Wake Word Detection
 
 Wake word detection for the Kyrgyz word **"Акылай"** — AkylAI
-internship test assignment. See [`REPORT.md`](REPORT.md) for full
-methodology and results.
+internship test assignment. Full methodology, results and lessons
+learned: [`REPORT.md`](REPORT.md) (in Russian).
 
-## Result summary
+## Result
 
-| | CRNN (fallback) | **DS-CNN + debounce (final)** |
-|---|---|---|
-| Threshold | 0.85 | 0.85 |
-| FAR / FRR / Recall | 1.67% / 2.13% / 97.87% | **1.21% / 1.77% / 98.23%** |
-| FPPH (20.6h real audio) | 1.45 | **0.44** |
-| Recall / FAR under noise (SNR 10/5/0dB avg) | — | 73.35% / 1.45% |
-| Company inference compatibility | Drop-in `state_dict` swap | Requires sliding-window + debounce logic |
+| | |
+|---|---|
+| Model | DS-CNN fine-tuned on real voices — `models/akylai_dscnn_final.pth` |
+| Trigger rule | 5 consecutive 80 ms windows with probability ≥ 0.91 |
+| False wakes | **1.07 / hour** on 10.2 h of unseen YouTube audio (0.97 / h on the 20.6 h tuning set) |
+| Recall on real voices | **76.8%** across 164 held-out recordings (3 independent sets) |
+| Added latency | +0.32 s (cost of the 5-window rule) |
 
-DS-CNN + debounce is the recommended final model. CRNN is kept as a
-fallback — it's a drop-in replacement for the reference repo's
-checkpoint with no inference code changes, while DS-CNN requires the
-device to run a sliding 1.04s window over each VAD-gated segment and
-require 2 consecutive overlapping windows above threshold (not a
-single whole-segment inference call).
+For reference, the company's original CRNN gives ~23 false wakes per
+hour at its default threshold (0.95, single window).
+
+All numbers come from a simulation of the device loop (`app.py`):
+Silero VAD gate, 1.04 s sliding window evaluated every 80 ms. Models
+are compared at equal false-wake rate, with thresholds tuned on the
+YouTube stream only.
 
 ## Project structure
 
 ```
 giga/
+├── README.md
 ├── REPORT.md
+├── models/
+│   ├── akylai_dscnn_final.pth    # final model
+│   └── akylai_dscnn.pth          # stage-1 DS-CNN (synthetic data), start point of fine-tuning
 ├── src/
-│   ├── data_prep/              # data collection & preparation pipeline
-│   │   ├── download_hf_dataset.py
-│   │   ├── download_negatives.py
-│   │   ├── record_hard_negatives.py
-│   │   ├── process_friend_recordings.py
-│   │   ├── generate_tts_batch.py
-│   │   ├── import_aikol_dataset.py
-│   │   ├── export_*_parquet.py
-│   │   ├── audit_stress_pattern.py / audit_stress_by_source.py
-│   │   ├── make_split.py       # merges all sources -> train/val manifests
-│   │   └── check_balance.py
-│   ├── train.py                 # CRNN (architecture, dataset, augmentation, training)
-│   ├── train_dscnn.py           # DS-CNN architecture + training (reuses train.py's dataset)
-│   ├── eval/                     # evaluation/testing scripts (run from project root)
-│   │   ├── find_threshold.py        # CRNN FAR/FRR/Recall sweep
-│   │   ├── live_test_vad.py         # CRNN VAD-gated live test
-│   │   ├── live_test_vad_dscnn.py   # DS-CNN VAD-gated + windowed debounce live test
-│   │   ├── fpph_test.py             # CRNN FPPH on long real audio
-│   │   ├── fpph_test_dscnn_debounce.py   # DS-CNN FPPH, sliding window + debounce (final method)
-│   │   ├── recall_debounce_test_dscnn.py # DS-CNN recall with debounce, variable-length positives
-│   │   ├── far_debounce_test_dscnn.py    # DS-CNN FAR with debounce, variable-length negatives
-│   │   ├── noise_robustness_test_dscnn.py # DS-CNN recall/FAR under controlled SNR (10/5/0dB)
-│   │   ├── recompute_fpph.py        # re-derive FPPH at other thresholds from saved results
-│   │   └── extract_clips.py         # extracts audio around suspicious FPPH hits for manual review
-│   └── _archive/                 # superseded scripts, kept for the experiment trail (see below)
-│       ├── eval_baseline.py           # one-off baseline check, pre-training
-│       ├── find_threshold_dscnn.py    # DS-CNN sweep without debounce - superseded
-│       ├── fpph_test_dscnn.py         # DS-CNN FPPH, whole-segment - superseded by debounce version
-│       ├── fpph_test_dscnn_windowed.py # DS-CNN FPPH, max-over-windows - failed experiment (made FPPH worse)
-│       └── live_test.py               # CRNN blind sliding-window test - superseded by live_test_vad.py
-├── data/
-│   ├── raw/                     # not committed (see .gitignore)
-│   ├── processed/                # not committed
-│   ├── metadata/                 # committed
-│   ├── splits/                   # committed (train/val manifests + class weights)
-│   └── exports/                  # fpph_results*.csv, audit results (committed; parquet excluded)
-└── models/
-    ├── akylai_kws_trained.pth                     # CRNN final
-    ├── akylai_kws_trained_before_augmentation.pth  # CRNN pre-augmentation checkpoint
-    ├── akylay_kws_V_1_original.pth                 # original company baseline
-    └── akylai_dscnn.pth                            # DS-CNN final (recommended)
+│   ├── model.py                  # inference: features, DS-CNN, WakeWordDetector (5 in a row >= 0.91)
+│   ├── train.py                  # shared config, log-mel features, dataset & augmentation (+ CRNN)
+│   ├── train_dscnn.py            # stage 1: DS-CNN from scratch
+│   ├── train_realvoice_dscnn.py  # stage 2: fine-tuning on real voices
+│   ├── data_prep/                # data collection, splits
+│   └── eval/
+│       ├── realtime_fpph_test_dscnn.py  # false wakes per hour, device-loop simulation
+│       ├── realvoice_test.py            # recall on held-out real voices
+│       ├── sweep_checkpoints.py         # epoch selection at equal false-wake level
+│       └── final_policy_table.py        # rule + threshold selection
+└── data/
+    ├── metadata/                 # per-source metadata (audio itself is not committed)
+    ├── splits/                   # train/val manifests, real-voice fine-tuning split
+    └── exports/                  # final result tables
 ```
 
-`src/_archive/` holds scripts from earlier iterations that are no
-longer the active path but document the debugging/experiment trail
-(e.g. the failed max-over-windows attempt before debounce). Not
-needed to reproduce the final result.
+## Using the model
+
+```python
+from model import WakeWordDetector
+
+detector = WakeWordDetector("models/akylai_dscnn_final.pth")   # threshold 0.91, 5 windows
+# every 80 ms, with the last 13 chunks x 1280 samples (16 kHz) in the buffer:
+gate_open = vad_prob > THRESHOLD_VAD or speech_detected_counter > 0
+if detector.update(torch.cat(buffer), gate_open):
+    ...  # wake up
+```
+
+`python src/model.py` checks that the weights load and match the
+training-time model.
+
+Integration into the device needs two changes: replace
+`wake_model/model.py` with `src/model.py`, and call
+`detector.update(...)` instead of the single-window threshold check in
+`app.py`. DS-CNN is ~1.6x slower than the CRNN on a laptop CPU; the
+80 ms real-time budget has not yet been verified on the device.
 
 ## Setup
 
 ```
 python -m venv venv
 venv\Scripts\activate
-pip install torch torchaudio pandas soundfile numpy scikit-learn datasets yt-dlp pyaudio
+pip install torch torchaudio pandas numpy soundfile matplotlib scipy yt-dlp datasets
 ```
 
-## Reproducing the pipeline
+## Reproducing
 
 ```
-# 1. Collect data
+# 1. Data
 python src\data_prep\download_hf_dataset.py
 python src\data_prep\download_negatives.py
 python src\data_prep\record_hard_negatives.py
 python src\data_prep\process_friend_recordings.py
 python src\data_prep\generate_tts_batch.py          # requires AKYLAI_API_KEY
 python src\data_prep\import_aikol_dataset.py
-
-# 2. Build train/val manifests (re-run after ANY data change)
 python src\data_prep\make_split.py
+python src\data_prep\cut_colleagues.py              # held-out test voices
 
-# 3a. Train CRNN (resumes/fine-tunes from models/akylai_kws_trained.pth if present)
-python src\train.py
-python src\eval\find_threshold.py
-python src\eval\live_test_vad.py
-python src\eval\fpph_test.py
-
-# 3b. Train DS-CNN (from scratch, reuses the same manifests)
+# 2. Stage 1: DS-CNN from scratch (synthetic + negatives)
 python src\train_dscnn.py
-python src\eval\fpph_test_dscnn_debounce.py       # FPPH with the sliding-window + debounce method
-python src\eval\recall_debounce_test_dscnn.py     # recall sanity check, variable-length positives
-python src\eval\far_debounce_test_dscnn.py        # FAR sanity check, variable-length negatives
-python src\eval\noise_robustness_test_dscnn.py    # controlled-SNR robustness (10/5/0dB)
-python src\eval\live_test_vad_dscnn.py            # live mic test
+
+# 3. Stage 2: fine-tuning on real voices (simonlob), epoch 10 = final model
+python src\train_realvoice_dscnn.py --mode A --epochs 15 --tag L
+python src\eval\sweep_checkpoints.py
+
+# 4. Evaluation
+python src\eval\realtime_fpph_test_dscnn.py --tag AL_e10
+python src\data_prep\download_fpph_videos.py        # unseen videos
+python src\eval\realtime_fpph_test_dscnn.py --raw-dir data\raw\youtube_fpph_new --tag new_AL_e10
+python src\eval\final_policy_table.py
+python src\eval\realvoice_test.py models\akylai_dscnn_final.pth:0.91
 ```
 
-## Using the model
-
-**DS-CNN + debounce (recommended):** load `models/akylai_dscnn.pth`
-into the `DSCNN` class (`src/train_dscnn.py`). At inference, for each
-VAD-detected speech segment, slide a 1.04s window (16640 samples,
-50% hop) across it; trigger only if 2 consecutive overlapping windows
-both score ≥ 0.85. See `src/eval/live_test_vad_dscnn.py` for the
-reference implementation.
-
-**CRNN (fallback):** load `models/akylai_kws_trained.pth` into the
-`CRNN` class (`src/train.py`) — drop-in replacement for the reference
-repo's `akylay_kws_V_1.pth`. Set the threshold to 0.85 (not the
-reference repo's default 0.95).
+Not committed (large or private): raw and processed audio, the
+simonlob real-voice dataset, per-window probability CSVs.

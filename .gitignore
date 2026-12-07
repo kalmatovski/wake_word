@@ -9,6 +9,14 @@ data/raw/
 data/processed/
 data/exports/*.parquet
 data/exports/fpph_suspicious_clips/
+# вероятности по каждому окну FPPH-прогонов - большие, пересчитываются
+# src/eval/realtime_fpph_test_dscnn.py
+data/exports/realtime_fpph_probs_*
+data/exports/*.pt
+
+# архив экспериментов и бэкапы - не для сдачи
+_archive_before_submission/
+_backup_before_rollback_*/
 
 # OS / editor junk
 .vscode/
