@@ -63,6 +63,24 @@ if detector.update(torch.cat(buffer), gate_open):
 `python src/model.py` checks that the weights load and match the
 training-time model.
 
+### Evaluating on a benchmark (one recording at a time)
+
+```python
+from model import predict   # src/model.py
+
+predict("clip.wav")
+# -> {"detected": True, "max_proba": 0.994, "max_run": 9}
+```
+
+Any length, sample rate or channel count is accepted (converted to
+16 kHz mono). The recording is processed exactly like on the device:
+1.04 s window, 80 ms hop, trigger = 5 consecutive windows ≥ 0.91.
+`use_vad=True` additionally applies the device's Silero VAD gate.
+From the command line: `python src/model.py clip1.wav clip2.wav`.
+
+Note: the weights are for the DS-CNN in `src/model.py`; they do not
+load into the reference repo's CRNN class.
+
 Integration into the device needs two changes: replace
 `wake_model/model.py` with `src/model.py`, and call
 `detector.update(...)` instead of the single-window threshold check in

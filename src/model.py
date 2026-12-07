@@ -16,6 +16,11 @@
 Детектор сам считает окна подряд и сбрасывает счёт, когда гейт VAD
 закрывается.
 
+Одна запись целиком (например, для бенчмарка):
+    from model import predict
+    predict("clip.wav")   # -> {"detected": True, "max_proba": 0.99, "max_run": 9}
+или из командной строки: python src/model.py clip1.wav clip2.wav
+
 Проверка (из корня проекта): python src/model.py
 """
 
@@ -126,7 +131,89 @@ class WakeWordDetector:
         return False
 
 
+CHUNK = 1280                     # шаг окна: 80 мс
+_cache = {}
+
+
+@torch.no_grad()
+def predict(audio, sample_rate=SAMPLE_RATE, weights=DEFAULT_WEIGHTS,
+            threshold=THRESHOLD, consecutive=CONSECUTIVE, use_vad=False):
+    """Одна запись любой длины -> есть ли в ней «Акылай».
+
+    audio — путь к аудиофайлу или массив/тензор семплов (моно или стерео,
+    любая частота дискретизации — приводится к 16 кГц моно).
+    Запись прогоняется так же, как на колонке: окно 1.04 с сдвигается
+    каждые 80 мс, срабатывание — `consecutive` окон подряд >= `threshold`.
+    use_vad=True — дополнительно пропускать только окна, где Silero VAD
+    слышит речь (как гейт на колонке; первый запуск скачает модель VAD).
+
+    Возвращает dict: detected (bool), max_proba (float), max_run (int —
+    сколько окон подряд было выше порога).
+    """
+    if isinstance(audio, str):
+        import soundfile as sf
+        data, sample_rate = sf.read(audio, dtype="float32", always_2d=True)
+        audio = torch.from_numpy(data.mean(axis=1))
+    audio = torch.as_tensor(audio, dtype=torch.float32)
+    if audio.ndim > 1:
+        audio = audio.mean(dim=-1 if audio.shape[-1] <= 8 else 0)
+    if sample_rate != SAMPLE_RATE:
+        audio = torchaudio.functional.resample(audio, sample_rate, SAMPLE_RATE)
+
+    if weights not in _cache:
+        _cache[weights] = load_model(weights)
+    model = _cache[weights]
+    if "melspec" not in _cache:
+        _cache["melspec"] = LogMelspec()
+    melspec = _cache["melspec"]
+
+    # тишина по краям: слово целиком проходит через окно, как в потоке
+    pad = torch.zeros(WINDOW_SAMPLES)
+    x = torch.cat([pad, audio, pad])
+    starts = list(range(0, len(x) - WINDOW_SAMPLES + 1, CHUNK))
+    windows = torch.stack([x[s:s + WINDOW_SAMPLES] for s in starts])
+
+    keep = torch.ones(len(starts), dtype=torch.bool)
+    if use_vad:
+        if "vad" not in _cache:
+            _cache["vad"], _ = torch.hub.load("snakers4/silero-vad", "silero_vad")
+        vad = _cache["vad"]
+        vad.reset_states()
+        speech = []
+        for s in range(0, len(x) - CHUNK + 1, CHUNK):
+            chunk = x[s:s + CHUNK]
+            speech.append(max(vad(chunk[k:k + 512].unsqueeze(0), SAMPLE_RATE).item()
+                              for k in range(0, CHUNK - 512 + 1, 512)) > 0.7)
+        hold, gate = 0, []
+        for sp in speech:  # гейт: речь + ещё 13 чанков (1.04 с) после неё
+            hold = 13 if sp else max(0, hold - 1)
+            gate.append(sp or hold > 0)
+        keep = torch.tensor([gate[(s + WINDOW_SAMPLES) // CHUNK - 1] for s in starts])
+
+    probs = torch.zeros(len(starts))
+    for i in range(0, len(windows), 256):
+        w = windows[i:i + 256]
+        e = torch.norm(w, dim=1, keepdim=True)
+        w = (TARGET_ENERGY / e.clamp_min(1e-6) * w).clamp(-1, 1)
+        p = F.softmax(model(melspec(w)), dim=-1)[:, 1]
+        probs[i:i + 256] = torch.where(e.squeeze(1) < 1e-6, torch.zeros_like(p), p)
+    probs[~keep] = 0.0
+
+    run = best = 0
+    for p in probs.tolist():
+        run = run + 1 if p >= threshold else 0
+        best = max(best, run)
+    return {"detected": best >= consecutive, "max_proba": float(probs.max()), "max_run": best}
+
+
 if __name__ == "__main__":
+    if len(sys.argv) > 1:
+        # python src/model.py file1.wav file2.wav ...
+        for path in sys.argv[1:]:
+            r = predict(path)
+            print(f"{'АКЫЛАЙ' if r['detected'] else '—':<7} max p={r['max_proba']:.3f} "
+                  f"подряд={r['max_run']}  {path}")
+        sys.exit(0)
     # Самопроверка: веса загружаются в эту архитектуру без расхождений,
     # и ответы совпадают с моделью из кода обучения.
     model = load_model()
